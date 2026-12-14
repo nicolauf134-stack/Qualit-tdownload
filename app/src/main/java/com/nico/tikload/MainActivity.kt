@@ -32,6 +32,7 @@ class MainActivity : AppCompatActivity() {
     private var busy = false
 
     private val urlRegex = Regex("https?://\\S+")
+    private val videoExtensions = setOf("mp4", "mkv", "webm", "mov")
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -76,13 +77,29 @@ class MainActivity : AppCompatActivity() {
                     e.message ?: e.toString()
                 }
             }
-            if (error == null) {
-                ready = true
-                downloadButton.isEnabled = true
-                statusText.setText(R.string.status_idle)
-            } else {
+            if (error != null) {
                 statusText.text = "Engine konnte nicht starten: $error"
+                return@launch
             }
+
+            // yt-dlp auf die neueste Version bringen: TikTok und Instagram
+            // ändern sich oft, ein alter yt-dlp findet sonst nicht die besten Formate.
+            statusText.text = "yt-dlp wird aktualisiert …"
+            val updateInfo = withContext(Dispatchers.IO) {
+                try {
+                    YoutubeDL.getInstance().updateYoutubeDL(
+                        applicationContext,
+                        YoutubeDL.UpdateChannel.STABLE
+                    )
+                    null
+                } catch (e: Exception) {
+                    "Update nicht möglich (${e.message ?: e}), nutze vorhandene Version."
+                }
+            }
+
+            ready = true
+            downloadButton.isEnabled = true
+            statusText.text = updateInfo ?: getString(R.string.status_idle)
         }
     }
 
@@ -115,28 +132,49 @@ class MainActivity : AppCompatActivity() {
             busy = false
             downloadButton.isEnabled = true
             result.fold(
-                onSuccess = {
+                onSuccess = { names ->
                     progressBar.progress = 100
-                    statusText.text = "Fertig! Gespeichert in Movies/TikLoad:\n$it"
+                    val head = if (names.size == 1) "Fertig!" else "Fertig! ${names.size} Videos"
+                    statusText.text = "$head Gespeichert in Movies/TikLoad:\n" + names.joinToString("\n")
                 },
                 onFailure = {
-                    statusText.text = "Fehler: ${it.message ?: it.toString()}"
+                    statusText.text = friendlyError(url, it)
                 }
             )
         }
     }
 
-    private fun download(url: String): Result<String> {
+    private fun friendlyError(url: String, e: Throwable): String {
+        val msg = e.message ?: e.toString()
+        val isInstagram = url.contains("instagram.com", ignoreCase = true)
+        val lower = msg.lowercase()
+        return when {
+            isInstagram && ("login" in lower || "cookies" in lower || "rate-limit" in lower) ->
+                "Instagram verlangt für diesen Beitrag eine Anmeldung oder blockiert gerade. " +
+                    "Öffentliche Reels gehen meist, private Profile nicht. Später nochmal versuchen."
+            "unsupported url" in lower ->
+                "Dieser Link wird nicht unterstützt. Bitte einen TikTok- oder Instagram-Videolink nehmen."
+            else -> "Fehler: ${msg.lines().lastOrNull { it.isNotBlank() } ?: msg}"
+        }
+    }
+
+    private fun download(url: String): Result<List<String>> {
         return try {
             val dir = File(cacheDir, "dl")
             dir.deleteRecursively()
             dir.mkdirs()
 
             val request = YoutubeDLRequest(url)
-            // Beste verfügbare Qualität (yt-dlp bevorzugt Streams ohne Wasserzeichen)
+            // Bestes Video + bestes Audio (Instagram liefert beides getrennt),
+            // sonst bestes kombiniertes Format (TikTok).
             request.addOption("-f", "bv*+ba/b")
+            // Qualität ausdrücklich: höchste Auflösung, dann FPS, dann Bitrate.
+            // TikToks Wasserzeichen-Format hat niedrige Priorität und wird nicht gewählt.
+            request.addOption("-S", "res,fps,br")
+            // Nur zusammenfügen, nicht neu kodieren – kein Qualitätsverlust.
             request.addOption("--merge-output-format", "mp4")
             request.addOption("--no-playlist")
+            request.addOption("--no-mtime")
             request.addOption("-o", dir.absolutePath + "/%(id)s.%(ext)s")
 
             YoutubeDL.getInstance().execute(request, null) { progress, _, _ ->
@@ -145,14 +183,18 @@ class MainActivity : AppCompatActivity() {
                 }
             }
 
-            val file = dir.listFiles()
-                ?.filter { it.isFile && it.extension.lowercase() in setOf("mp4", "mkv", "webm", "mov") }
-                ?.maxByOrNull { it.length() }
-                ?: return Result.failure(IllegalStateException("Keine Videodatei gefunden."))
+            // Alle fertigen Videos speichern (Instagram-Karussells können mehrere enthalten).
+            val files = dir.listFiles()
+                ?.filter { it.isFile && it.extension.lowercase() in videoExtensions }
+                ?.sortedBy { it.name }
+                .orEmpty()
+            if (files.isEmpty()) {
+                return Result.failure(IllegalStateException("Keine Videodatei gefunden."))
+            }
 
-            val name = saveToGallery(file)
+            val names = files.map { saveToGallery(it) }
             dir.deleteRecursively()
-            Result.success(name)
+            Result.success(names)
         } catch (e: Exception) {
             Result.failure(e)
         }
@@ -162,6 +204,7 @@ class MainActivity : AppCompatActivity() {
         val mime = when (file.extension.lowercase()) {
             "webm" -> "video/webm"
             "mkv" -> "video/x-matroska"
+            "mov" -> "video/quicktime"
             else -> "video/mp4"
         }
         val values = ContentValues().apply {
