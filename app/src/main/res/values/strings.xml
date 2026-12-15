@@ -4,5 +4,8 @@
     <string name="hint_link">TikTok- oder Instagram-Link einfügen</string>
     <string name="btn_paste">Einfügen</string>
     <string name="btn_download">Herunterladen</string>
-    <string name="status_idle">TikTok- oder Instagram-Link einfügen und auf Herunterladen tippen.</string>
+    <string name="mode_video">Video</string>
+    <string name="mode_audio">Nur Audio</string>
+    <string name="mode_sound">TikTok-Sound</string>
+    <string name="status_idle">Link einfügen, Modus wählen und auf Herunterladen tippen.</string>
 </resources>
